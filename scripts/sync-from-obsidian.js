@@ -323,7 +323,9 @@ if (pushFlag) {
         if (!push.ok) {
           wait(2000)
           const proxy = windowsProxy()
-          push = git(['push'], proxy ? { env: Object.assign({}, process.env, { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, https_proxy: proxy, http_proxy: proxy }) } : undefined)
+          const penv = proxy ? Object.assign({}, process.env, { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, https_proxy: proxy, http_proxy: proxy }) : undefined
+          push = git(['push'], penv ? { env: penv } : undefined)
+          if (!push.ok && penv) { wait(3000); push = git(['push'], { env: penv }) }
         }
         if (push.ok) {
           console.log('已推送到 GitHub，Vercel 会自动构建上线。')
