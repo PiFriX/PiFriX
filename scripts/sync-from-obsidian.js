@@ -177,8 +177,15 @@ for (const p of postFiles) {
   let data = {}, content = raw
   try {
     const parsed = matter(raw)
-    data = parsed.data || {}
-    content = parsed.content
+    if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
+      data = parsed.data
+      content = parsed.content
+    } else {
+      // frontmatter 写坏了（YAML 解析成了字符串，比如多了一行 undefined）→ 丢掉这段，只取正文
+      const m = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(raw)
+      content = m ? raw.slice(m[0].length) : raw
+      console.warn('frontmatter 格式有问题，已忽略这段属性、只同步正文：' + relNoExt)
+    }
   } catch (e) {
     console.warn('frontmatter 解析失败，按草稿跳过：' + relNoExt + ' (' + e.message + ')')
     drafts++
@@ -261,24 +268,43 @@ function findGit() {
 if (pushFlag) {
   const cp = require('child_process')
   const GIT = findGit()
-  const hasRemote = (() => {
-    try { return !!cp.execSync('"' + GIT + '" remote', { cwd: BLOG_DIR, encoding: 'utf8' }).trim() }
-    catch (e) { return false }
-  })()
+  // 统一用 spawnSync 抓输出：失败时能拿到 git 真正的报错（stdio inherit 时只有一句 stdout: null）
+  const git = (args, opts) => {
+    const r = cp.spawnSync(GIT, args, Object.assign({ cwd: BLOG_DIR, encoding: 'utf8', timeout: 120000 }, opts || {}))
+    const out = String((r.stdout || '') + (r.stderr || '')).trim()
+    return { ok: !r.error && r.status === 0, out: out, error: r.error }
+  }
+  const tail = (t) => String(t || '').split(/\r?\n/).filter(Boolean).slice(-3).join(' / ').slice(-260)
+  const hasRemote = git(['remote']).ok
   if (!hasRemote) {
     console.log('尚未配置 Git 远程仓库，已跳过 push。配置好 GitHub 仓库后再运行 --push 即可自动上线。')
   } else {
-    const run = (cmd) => cp.execSync(cmd, { cwd: BLOG_DIR, stdio: 'inherit' })
-    run('"' + GIT + '" add -A')
-    let changed = false
-    try { changed = !!cp.execSync('"' + GIT + '" status --porcelain', { cwd: BLOG_DIR, encoding: 'utf8' }).trim() }
-    catch (e) { changed = true }
-    if (changed) {
-      run('"' + GIT + '" commit -m "sync posts from obsidian ' + todayStr() + '"')
-      run('"' + GIT + '" push')
-      console.log('已推送到 GitHub，Vercel 会自动构建上线。')
-    } else {
-      console.log('没有新改动，无需推送。')
+    const add = git(['add', '-A'])
+    if (!add.ok) { console.error('git add 失败：' + (tail(add.out) || (add.error && add.error.message) || '未知原因')); process.exitCode = 1 }
+    else {
+      const changed = !!git(['status', '--porcelain']).out
+      if (!changed) {
+        console.log('没有新改动，无需推送。')
+      } else {
+        const commit = git(['commit', '-m', 'sync posts from obsidian ' + todayStr()])
+        if (!commit.ok && !/nothing to commit/i.test(commit.out)) {
+          console.error('git commit 失败：' + (tail(commit.out) || (commit.error && commit.error.message) || '未知原因'))
+          process.exitCode = 1
+        } else {
+          // push 失败常见于偶发的网络/凭据弹窗，重试一次
+          let push = git(['push'])
+          if (!push.ok) {
+            try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500) } catch (e) { /* 忽略 */ }
+            push = git(['push'])
+          }
+          if (push.ok) {
+            console.log('已推送到 GitHub，Vercel 会自动构建上线。')
+          } else {
+            console.error('git push 失败：' + (tail(push.out) || (push.error && push.error.message) || '未知原因'))
+            process.exitCode = 1
+          }
+        }
+      }
     }
   }
 }
