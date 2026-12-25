@@ -230,23 +230,52 @@ console.log('同步完成：已发布 ' + published + ' 篇，草稿 ' + drafts 
 console.log('文章来源：' + POSTS_DIR)
 console.log('博客目录：' + BLOG_POSTS)
 
+// 找 git 可执行文件：Obsidian 里启动时 PATH 往往没有 git，所以按常见路径找一遍
+function findGit() {
+  const fs = require('fs')
+  const path = require('path')
+  const os = require('os')
+  const home = os.homedir()
+  const cands = []
+  if (process.env.GIT_BIN) cands.push(process.env.GIT_BIN)
+  cands.push(
+    'C:/Program Files/Git/cmd/git.exe',
+    'C:/Program Files/Git/bin/git.exe',
+    'C:/Program Files (x86)/Git/cmd/git.exe',
+    path.join(home, 'AppData/Local/Programs/Git/cmd/git.exe')
+  )
+  const wb = path.join(home, '.workbuddy/binaries/PortableGit/versions')
+  try {
+    if (fs.existsSync(wb)) {
+      fs.readdirSync(wb).sort().reverse().forEach((v) => {
+        cands.push(path.join(wb, v, 'bin/git.exe'), path.join(wb, v, 'cmd/git.exe'))
+      })
+    }
+  } catch (e) { /* 忽略 */ }
+  for (const c of cands) {
+    try { if (fs.existsSync(c)) return c } catch (e) { /* 忽略 */ }
+  }
+  return 'git'
+}
+
 if (pushFlag) {
   const cp = require('child_process')
+  const GIT = findGit()
   const hasRemote = (() => {
-    try { return !!cp.execSync('git remote', { cwd: BLOG_DIR, encoding: 'utf8' }).trim() }
+    try { return !!cp.execSync('"' + GIT + '" remote', { cwd: BLOG_DIR, encoding: 'utf8' }).trim() }
     catch (e) { return false }
   })()
   if (!hasRemote) {
     console.log('尚未配置 Git 远程仓库，已跳过 push。配置好 GitHub 仓库后再运行 --push 即可自动上线。')
   } else {
     const run = (cmd) => cp.execSync(cmd, { cwd: BLOG_DIR, stdio: 'inherit' })
-    run('git add -A')
+    run('"' + GIT + '" add -A')
     let changed = false
-    try { changed = !!cp.execSync('git status --porcelain', { cwd: BLOG_DIR, encoding: 'utf8' }).trim() }
+    try { changed = !!cp.execSync('"' + GIT + '" status --porcelain', { cwd: BLOG_DIR, encoding: 'utf8' }).trim() }
     catch (e) { changed = true }
     if (changed) {
-      run('git commit -m "sync posts from obsidian ' + todayStr() + '"')
-      run('git push')
+      run('"' + GIT + '" commit -m "sync posts from obsidian ' + todayStr() + '"')
+      run('"' + GIT + '" push')
       console.log('已推送到 GitHub，Vercel 会自动构建上线。')
     } else {
       console.log('没有新改动，无需推送。')
