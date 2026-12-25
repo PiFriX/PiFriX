@@ -265,6 +265,26 @@ function findGit() {
   return 'git'
 }
 
+// 读 Windows 系统代理（Clash / mihomo 等）：git 默认不会用系统代理，直连 GitHub 在部分网络下会失败
+function windowsProxy() {
+  if (process.platform !== 'win32') return ''
+  try {
+    const out = require('child_process').execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'], { encoding: 'utf8', timeout: 8000 })
+    if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(out)) return ''
+    const m = /ProxyServer\s+REG_SZ\s+([^\r\n]+)/i.exec(out)
+    if (!m) return ''
+    let s = m[1].trim()
+    if (s.indexOf('=') >= 0) {
+      const parts = s.split(';')
+      const pick = parts.find(p => /^https=/i.test(p)) || parts.find(p => /^http=/i.test(p))
+      s = pick ? pick.split('=')[1] : ''
+    }
+    if (!s) return ''
+    if (!/^[a-z]+:\/\//i.test(s)) s = 'http://' + s
+    return s
+  } catch (e) { return '' }
+}
+
 if (pushFlag) {
   const cp = require('child_process')
   const GIT = findGit()
@@ -297,11 +317,13 @@ if (pushFlag) {
       if (ready && !changed && ahead === 0) {
         console.log('没有新改动，无需推送。')
       } else if (ready) {
-        // push 失败常见于偶发的网络/凭据弹窗，重试一次
+        // git 不走 Windows 系统代理，直连 GitHub 偶尔会失败：失败后按系统代理（Clash 等）再试
+        const wait = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } catch (e) { /* 忽略 */ } }
         let push = git(['push'])
         if (!push.ok) {
-          try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500) } catch (e) { /* 忽略 */ }
-          push = git(['push'])
+          wait(2000)
+          const proxy = windowsProxy()
+          push = git(['push'], proxy ? { env: Object.assign({}, process.env, { HTTPS_PROXY: proxy, HTTP_PROXY: proxy, https_proxy: proxy, http_proxy: proxy }) } : undefined)
         }
         if (push.ok) {
           console.log('已推送到 GitHub，Vercel 会自动构建上线。')
