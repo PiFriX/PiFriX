@@ -283,26 +283,31 @@ if (pushFlag) {
     if (!add.ok) { console.error('git add 失败：' + (tail(add.out) || (add.error && add.error.message) || '未知原因')); process.exitCode = 1 }
     else {
       const changed = !!git(['status', '--porcelain']).out
-      if (!changed) {
-        console.log('没有新改动，无需推送。')
-      } else {
+      let ready = true
+      if (changed) {
         const commit = git(['commit', '-m', 'sync posts from obsidian ' + todayStr()])
         if (!commit.ok && !/nothing to commit/i.test(commit.out)) {
           console.error('git commit 失败：' + (tail(commit.out) || (commit.error && commit.error.message) || '未知原因'))
           process.exitCode = 1
+          ready = false
+        }
+      }
+      // 之前推送失败留下过没推上去的本地提交，也要一并推掉
+      const ahead = parseInt(git(['rev-list', '--count', '@{u}..HEAD']).out, 10) || 0
+      if (ready && !changed && ahead === 0) {
+        console.log('没有新改动，无需推送。')
+      } else if (ready) {
+        // push 失败常见于偶发的网络/凭据弹窗，重试一次
+        let push = git(['push'])
+        if (!push.ok) {
+          try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500) } catch (e) { /* 忽略 */ }
+          push = git(['push'])
+        }
+        if (push.ok) {
+          console.log('已推送到 GitHub，Vercel 会自动构建上线。')
         } else {
-          // push 失败常见于偶发的网络/凭据弹窗，重试一次
-          let push = git(['push'])
-          if (!push.ok) {
-            try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500) } catch (e) { /* 忽略 */ }
-            push = git(['push'])
-          }
-          if (push.ok) {
-            console.log('已推送到 GitHub，Vercel 会自动构建上线。')
-          } else {
-            console.error('git push 失败：' + (tail(push.out) || (push.error && push.error.message) || '未知原因'))
-            process.exitCode = 1
-          }
+          console.error('git push 失败：' + (tail(push.out) || (push.error && push.error.message) || '未知原因'))
+          process.exitCode = 1
         }
       }
     }
